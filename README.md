@@ -1,54 +1,87 @@
 # Handoff
-A Two Screen app for engineers changing shifts.
 
-## User story
+Handoff is an incident board for engineers changing shifts. Open the queue to see who owns an incident, what the last engineer tried, and what needs to happen next. An incoming engineer can add an update or resolve the incident with a recovery note.
 
-As an engineer taking over the on-call shift, I want to see which incidents are open, what the previous shift tried, and what to do next so I can pick up an investigation without repeating work.
+![Desktop handoff board showing the open incident queue and the next action for checkout latency](docs/screenshots/board.png)
 
-## Planned workflow
+## Run locally
 
-1. **Create an incident.** From the board, select **New incident** and enter a title, affected service, severity, owner name, and first next action. Saving adds an open incident to the board.
-2. **View the handoff board.** Scan the open incidents to see which service needs attention, who owns the investigation, and what action is due. Select an incident title to read its history.
-3. **Add a timeline update.** Record what you tried and enter the next action. Saving adds a dated entry to the timeline and updates the next action on the board.
-4. **Resolve with a note.** Enter how you confirmed recovery and select **Resolve incident**. A resolution note is required. The detail screen keeps the note in the timeline and shows the incident as resolved. The incident leaves the open board.
+Use Node.js 24, npm and MongoDB. From the repository root, install the dependencies and configure the API.
 
-The planned MERN prototype runs locally for one on-call team. It uses fictional incidents and typed owner names. Sign-in and cloud hosting are outside the scope of this version.
-
-## Screen sketches
-
-### Handoff board
-
-```text
-Open incidents (1)                                [New incident]
-----------------------------------------------------------------
-Checkout is slow                                      [Open >]
-Checkout API     High severity     Owner: Maya
-Next action: Check checkout latency at 18:30.
+```sh
+npm --prefix server ci
+npm --prefix client ci
+test -f server/.env || cp server/.env.example server/.env
 ```
 
-### Incident detail
+Start each service in a separate terminal. The sample environment uses a local database named `handoff`. If MongoDB is already running on port 27017, skip the first command block.
 
-```text
-[< Back to board]
-
-Checkout is slow                                          OPEN
-Checkout API     High severity     Owner: Maya
-Next action: Check checkout latency at 18:30.
-----------------------------------------------------------------
-Timeline
-17:45   Incident opened. Checkout latency rose after deployment.
-18:10   Rolled back the checkout deployment.
-        Next action: Check checkout latency at 18:30.
-----------------------------------------------------------------
-Add an update
-What did you try?           [                                 ]
-What should happen next?    [                                 ]
-                                                 [Save update]
-----------------------------------------------------------------
-Resolve this incident
-How did you confirm recovery? (required)
-[                                                             ]
-                                            [Resolve incident]
+```sh
+mkdir -p "$HOME/handoff-data"
+mongod --dbpath "$HOME/handoff-data" --bind_ip 127.0.0.1 --port 27017
 ```
 
-For a walkthrough, open **Checkout is slow** from the board. At 18:30, enter “Checkout latency has stayed below 200 ms for 15 minutes since the rollback” as the resolution note. After resolving, the detail screen should show that note and the board should show zero open incidents.
+```sh
+npm --prefix server run dev
+```
+
+```sh
+npm --prefix client run dev
+```
+
+Open [Handoff on port 5173](http://127.0.0.1:5173). For a populated walkthrough, run `npm --prefix server run seed:demo` while MongoDB is running. This adds four fictional incidents to the configured database. Repeating the command preserves edits to those incidents.
+
+## Try a shift handoff
+
+1. Select **Checkout latency after deploy** from the demo queue or create an incident with **New incident**. The detail view has a shareable URL. The board stays alongside it on desktop.
+2. Read the next action and timeline. Enter what you tried and what the next engineer should do, then select **Save update**. Refresh to see the saved entry.
+3. Open the same incident URL in a second tab. Save an update in the first tab, then submit a different one from the second. Review the current action alongside your draft before deciding whether to submit again.
+4. Resolve the incident with a recovery note. Open the **Resolved** queue to find its history. Both queues can be searched by service or title and filtered by severity.
+
+## Architecture
+
+React renders the board, incident detail, and forms. Vite forwards relative requests under `/api` to Express on port 3001. Express validates inputs and uses Mongoose to read and write MongoDB. Each incident owns its timeline, so changing the next action and recording the corresponding event takes one document write.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/health` | Check that Express is responding |
+| `GET /api/queue` | Read up to 20 summary rows, matching total, and the next cursor. Accepts status, severity, literal text search, and cursor |
+| `GET /api/incidents` | Original open-incident list for existing clients |
+| `POST /api/incidents` | Create an open incident with server-assigned status and timestamp |
+| `GET /api/incidents/:id` | Read the full detail and timeline |
+| `POST /api/incidents/:id/updates` | Append an update and replace the next action using the revision seen by the editor |
+| `POST /api/incidents/:id/resolve` | Resolve an open incident and append its resolution note |
+
+The board requests only the fields it renders. Pagination orders rows by creation time and ID so equal timestamps still have a stable order. A compound index supports status and newest-first traversal. Literal substring search can still scan the matching status group. Each page reports a live count, which may change as teammates update the queue.
+
+A timeline update matches the incident ID, open status, and expected revision in one database operation. A successful update increments the revision. Older documents without this field begin at revision zero. A stale update receives HTTP 409 with the current detail. Resolution matches open status, allowing just one concurrent resolution to append a note.
+
+## Verification and screenshots
+
+```sh
+npm --prefix client run build
+npm --prefix server run test:workflow -- --screenshots
+```
+
+The workflow requires local Chrome, `mongod`, and free ports 27019, 3001 and 5173. Stop the development servers first. Set `CHROME_BIN` if Chrome is installed outside `/opt/google/chrome/chrome`. The script runs isolated API tests, starts its own services and cleans up afterwards. The screenshot option captures the desktop board and mobile detail into `docs/screenshots/` using fictional data in the disposable database. After capture, view the [desktop board](docs/screenshots/board.png) and [mobile detail](docs/screenshots/mobile-detail.png).
+
+Jacob ran the redesigned workflow locally. All five API tests passed. Chrome verified incident creation, persistence across an Express restart, timeline updates, resolution, and draft retention in both two-tab conflict scenarios.
+
+For the same 20 sample incidents, the full documents took 7,193 bytes of JSON and the queue page took 4,068 bytes, a 43% reduction in this sample. MongoDB’s winning plan for the open-queue sort used the compound index on status, creation time and ID.
+
+## Development with Code0
+
+| Activity | Code0 contribution | Independent check and observed outcome |
+| --- | --- | --- |
+| Health-check scaffold | Built the React client, Vite proxy and Express health route. | Jacob ran the local build and checked both endpoints. Each returned HTTP 200 and Chrome rendered the API status. |
+| Creation and persistence | Added the incident model, validation, create/list routes, board and form. | Jacob ran the isolated database test and browser workflow. The incident created through the form kept its ID after Express restarted. |
+| Timeline and resolution | Added dated updates, next actions, resolution notes and open-status write guards. | Jacob ran the local workflow. The valid update and resolution note each appeared once after refresh. The resolved incident left the open board. |
+| Stale drafts in two tabs | Reviewed the write race, implemented revision checks and added API and two-tab browser coverage. | Jacob's pre-redesign run passed four API tests. Chrome preserved the losing draft. Resubmission required a click, and resolution in the other tab left the draft copyable with submissions disabled. |
+
+Codex subsequently redesigned the workspace and added the paginated queue API, demo seed and screenshot capture. The local verification results above describe the Code0 milestones before that redesign.
+
+## Limitations
+
+Handoff models a single team with typed owner names. It runs locally and has no authentication. An open tab reads other editors’ changes on reload or a write conflict. Drafts stay in the page while a conflict is handled and do not survive navigation. The complete timeline is embedded in one MongoDB document, which suits short incident histories.
+
+A previous server install reported two critical npm audit findings. Registry access was unavailable during the redesign. Run `npm --prefix server audit` with registry access to identify the affected dependencies and available fixes.

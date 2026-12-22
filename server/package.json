@@ -1,0 +1,15 @@
+{
+  "name": "handoff-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env index.js",
+    "test": "node --env-file-if-exists=.env --test test/incidents.test.js",
+    "test:workflow": "node test/workflow.js",
+    "seed:demo": "node --env-file-if-exists=.env demo.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "mongoose": "^8.0.0"
+  }
+}
