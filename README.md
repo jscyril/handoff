@@ -84,4 +84,4 @@ Codex subsequently redesigned the workspace and added the paginated queue API, d
 
 Handoff models a single team with typed owner names. It runs locally and has no authentication. An open tab reads other editors’ changes on reload or a write conflict. Drafts stay in the page while a conflict is handled and do not survive navigation. The complete timeline is embedded in one MongoDB document, which suits short incident histories.
 
-A previous server install reported two critical npm audit findings. Registry access was unavailable during the redesign. Run `npm --prefix server audit` with registry access to identify the affected dependencies and available fixes.
+The initial server audit flagged MongoDB Node.js driver 6.20.0 through Mongoose 8.24.15. After a dependency upgrade, run `npm --prefix server audit` and `npm --prefix server run test:workflow` to verify the installed versions and application behavior.
