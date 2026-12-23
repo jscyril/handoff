@@ -1,25 +1,62 @@
 # Handoff
 
-Handoff is an incident board for engineers changing shifts. Open the queue to see who owns an incident, what the last engineer tried, and what needs to happen next. An incoming engineer can add an update or resolve the incident with a recovery note.
+[![CI](https://github.com/jscyril/handoff/actions/workflows/ci.yml/badge.svg)](https://github.com/jscyril/handoff/actions/workflows/ci.yml)
 
-![Desktop handoff board showing the open incident queue and the next action for checkout latency](docs/screenshots/board.png)
+Handoff is an incident board for on-call engineers changing shifts, built with MongoDB, Express, React and Node.js.
 
-## Run locally
+**The problem:** when a shift ends, what was tried and what should happen next is often scattered across chat. The next engineer repeats work or acts on old information. Handoff keeps both on the incident, packages the open queue into a brief for the next shift, and shows what changed after that brief was written.
 
-Use Node.js 24, npm and MongoDB. From the repository root, install the dependencies and configure the API.
+![A published shift brief from Maya to Jules, with a changed incident highlighted](docs/screenshots/handoff.png)
+
+## Features
+
+- **Shift handoffs.** Publish a snapshot of every open incident with a note. The incoming engineer sees that snapshot beside anything that has changed since. Acknowledging it moves the outgoing engineer's open incidents to them.
+- **Incident timeline.** Each update records what was tried and the next action.
+- **Safe concurrent edits.** If two people edit the same incident, the later save is refused, shown the newer state, and keeps its draft.
+- **Resolution with a note.** Resolved incidents leave the open queue and keep their history.
+- **Searchable queue.** Filter open or resolved incidents by severity, title or service, with cursor pagination.
+- **Validation and errors.** The API checks required text, lengths, severity and IDs, and returns JSON errors. The forms keep your draft when a save fails.
+
+| Board | Mobile detail |
+| --- | --- |
+| ![Open incident queue on desktop](docs/screenshots/board.png) | ![Incident detail on mobile](docs/screenshots/mobile-detail.png) |
+
+## Technologies
+
+| Layer | Used |
+| --- | --- |
+| Frontend | React 19, Vite 7, plain CSS |
+| Backend | Node.js 24, Express 5 |
+| Database | MongoDB with Mongoose 9 |
+| Testing | Node's test runner, headless Chrome, GitHub Actions |
+| AI tools | Code0 VS Code extension, plus others [listed below](#work-done-outside-code0) |
+
+## Setup
+
+You need Node.js 24, npm and MongoDB. From the repository root:
 
 ```sh
 npm --prefix server ci
 npm --prefix client ci
-test -f server/.env || cp server/.env.example server/.env
+cp server/.env.example server/.env
 ```
 
-Start each service in a separate terminal. The sample environment uses a local database named `handoff`. If MongoDB is already running on port 27017, skip the first command block.
+The sample configuration uses a local database named `handoff`. If MongoDB is not already running on port 27017, start it in its own terminal:
 
 ```sh
 mkdir -p "$HOME/handoff-data"
 mongod --dbpath "$HOME/handoff-data" --bind_ip 127.0.0.1 --port 27017
 ```
+
+## Run
+
+Optionally add four fictional incidents. Running this again keeps any edits you made to them.
+
+```sh
+npm --prefix server run seed:demo
+```
+
+Start the API and the client in separate terminals, then open <http://127.0.0.1:5173>.
 
 ```sh
 npm --prefix server run dev
@@ -29,69 +66,99 @@ npm --prefix server run dev
 npm --prefix client run dev
 ```
 
-Open [Handoff on port 5173](http://127.0.0.1:5173). For a populated walkthrough, run `npm --prefix server run seed:demo` while MongoDB is running. This adds four fictional incidents to the configured database. Repeating the command preserves edits to those incidents.
+## Two-minute demo
 
-## Try a shift handoff
-
-1. Select **Checkout latency after deploy** from the demo queue or create an incident with **New incident**. The detail view has a shareable URL. The board stays alongside it on desktop.
-2. Read the next action and timeline. Enter what you tried and what the next engineer should do, then select **Save update**. Refresh to see the saved entry.
-3. Open the same incident URL in a second tab. Save an update in the first tab, then submit a different one from the second. Review the current action alongside your draft before deciding whether to submit again.
-4. Resolve the incident with a recovery note. Open the **Resolved** queue to find its history. Both queues can be searched by service or title and filtered by severity.
+1. Load the demo data and open the board. **Checkout latency after deploy** belongs to Maya.
+2. Select **Prepare handoff**. Enter Maya as outgoing, Jules as incoming, add a note and publish.
+3. In a second tab, open the checkout incident and save an update.
+4. Back in the brief, select **Check for changes**. The original next action stays, with the new one beside it.
+5. Acknowledge as Jules. The checkout incident now belongs to Jules, while Ari's and Noor's incidents keep their owners.
+6. To see conflict handling, open one incident in two tabs and save a different update in each. The second save is refused and its draft stays in the form.
 
 ## Architecture
 
-React renders the board, incident detail, and forms. Vite forwards relative requests under `/api` to Express on port 3001. Express validates inputs and uses Mongoose to read and write MongoDB. Each incident owns its timeline, so changing the next action and recording the corresponding event takes one document write.
+```mermaid
+flowchart LR
+  UI["React client"] -->|"/api"| Vite["Vite dev proxy"]
+  Vite --> API["Express routes"]
+  API --> Models["Mongoose models"]
+  Models --> DB[("MongoDB")]
+```
+
+| Path | Responsibility |
+| --- | --- |
+| `client/src/main.jsx` | Board, search, filters and navigation |
+| `client/src/IncidentDetail.jsx`, `IncidentForm.jsx` | Timeline, updates, resolution and creation |
+| `client/src/ShiftHandoffs.jsx` | Publish, compare and acknowledge briefs |
+| `client/src/api.js` | Shared requests and error handling |
+| `server/app.js` | Express setup, JSON 404s and error handling |
+| `server/routes/` | Incident and handoff endpoints |
+| `server/models/` | Mongoose schemas and indexes |
+| `server/validation.js` | Required text and length limits |
+
+### API
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/health` | Check that Express is responding |
-| `GET /api/queue` | Read up to 20 summary rows, matching total, and the next cursor. Accepts status, severity, literal text search, and cursor |
-| `GET /api/incidents` | Original open-incident list for existing clients |
-| `POST /api/incidents` | Create an open incident with server-assigned status and timestamp |
-| `GET /api/incidents/:id` | Read the full detail and timeline |
-| `POST /api/incidents/:id/updates` | Append an update and replace the next action using the revision seen by the editor |
-| `POST /api/incidents/:id/resolve` | Resolve an open incident and append its resolution note |
+| `GET /api/queue` | Up to 20 summaries, the total and the next cursor. Accepts `status`, `severity`, `q` and `cursor` |
+| `GET /api/incidents` | All open incidents, with full details |
+| `POST /api/incidents` | Create an incident |
+| `GET /api/incidents/:id` | Incident and timeline |
+| `POST /api/incidents/:id/updates` | Add an update. Requires the `revision` the editor loaded |
+| `POST /api/incidents/:id/resolve` | Resolve with a note. Requires `revision` |
+| `GET /api/handoffs/preview` | Open incidents to include in a brief |
+| `POST /api/handoffs` | Publish a brief |
+| `GET /api/handoffs` | The 30 most recent briefs |
+| `GET /api/handoffs/:id` | A brief compared with the live incidents |
+| `POST /api/handoffs/:id/acknowledge` | Acknowledge and transfer ownership |
 
-The board requests only the fields it renders. Pagination orders rows by creation time and ID so equal timestamps still have a stable order. A compound index supports status and newest-first traversal. Literal substring search can still scan the matching status group. Each page reports a live count, which may change as teammates update the queue.
+### Design decisions
 
-A timeline update matches the incident ID, open status, and expected revision in one database operation. A successful update increments the revision. Older documents without this field begin at revision zero. A stale update receives HTTP 409 with the current detail. Resolution matches open status, allowing just one concurrent resolution to append a note.
+- **Revision check inside the write.** An update matches the incident's ID, open status and expected revision in one `findOneAndUpdate`, so no other write can slip between the check and the save. A mismatch returns 409 with the current incident.
+- **Timeline embedded in the incident.** Adding an entry and changing the next action is one atomic document write.
+- **Retry-safe publishing.** The browser creates the brief's ID, and `$setOnInsert` means a retry never replaces the original snapshot.
+- **Transfer before receipt.** Acknowledging updates two collections without a transaction. Ownership moves first, so if a step fails, acknowledging again safely finishes the job.
+- **Cursor pagination.** Rows sort by creation time and ID, so new incidents do not shift later pages. A compound index on status, creation time and ID supports this sort.
 
-## Verification and screenshots
+## Testing
 
 ```sh
+npm --prefix server run test:workflow
 npm --prefix client run build
-npm --prefix server run test:workflow -- --screenshots
 ```
 
-The workflow requires local Chrome, `mongod`, and free ports 27019, 3001 and 5173. Stop the development servers first. Set `CHROME_BIN` if Chrome is installed outside `/opt/google/chrome/chrome`. The script runs isolated API tests, starts its own services and cleans up afterwards. The screenshot option captures the desktop board and mobile detail into `docs/screenshots/` using fictional data in the disposable database. After capture, view the [desktop board](docs/screenshots/board.png) and [mobile detail](docs/screenshots/mobile-detail.png).
+The workflow needs `mongod`, Chrome and free ports 27019, 3001 and 5173, so stop the dev servers first. Set `CHROME_BIN` if Chrome is not at `/opt/google/chrome/chrome`. It uses a temporary database and cleans up afterwards. Add `-- --screenshots` to refresh the images above.
 
-Jacob ran the redesigned workflow locally. All five API tests passed. Chrome verified incident creation, persistence across an Express restart, timeline updates, resolution, and draft retention in both two-tab conflict scenarios.
+- **API tests** cover validation, persistence, simultaneous updates and resolutions, pagination, snapshots, and ownership transfer. They check the stored MongoDB documents as well as the responses.
+- **Browser tests** cover creating an incident, surviving an Express restart, an API outage, both two-tab conflicts, and the full handoff flow.
 
-For the same 20 sample incidents, the full documents took 7,193 bytes of JSON and the queue page took 4,068 bytes, a 43% reduction in this sample. MongoDB’s winning plan for the open-queue sort used the compound index on status, creation time and ID.
+GitHub Actions runs the API tests and client build on every push. With MongoDB on port 27017, `npm --prefix server test` runs the API tests alone.
 
-## Development with Code0
+## AI development experience
 
-| Activity | Code0 contribution | Independent check and observed outcome |
-| --- | --- | --- |
-| Health-check scaffold | Built the React client, Vite proxy and Express health route. | Jacob ran the local build and checked both endpoints. Each returned HTTP 200 and Chrome rendered the API status. |
-| Creation and persistence | Added the incident model, validation, create/list routes, board and form. | Jacob ran the isolated database test and browser workflow. The incident created through the form kept its ID after Express restarted. |
-| Timeline and resolution | Added dated updates, next actions, resolution notes and open-status write guards. | Jacob ran the local workflow. The valid update and resolution note each appeared once after refresh. The resolved incident left the open board. |
-| Stale drafts in two tabs | Reviewed the write race, implemented revision checks and added API and two-tab browser coverage. | Jacob's pre-redesign run passed four API tests. Chrome preserved the losing draft. Resubmission required a click, and resolution in the other tab left the draft copyable with submissions disabled. |
+I used the **Code0 VS Code extension** for the five activities below. For each one, Code0 proposed a plan, I approved it, it wrote the code, and I ran the checks on my machine. Code0 ran with Codex as its model provider. The [main prompts](docs/code0.md) and [Code0's task records](.code0/tasks) are in this repository.
 
-Codex subsequently redesigned the workspace and added the paginated queue API, demo seed and screenshot capture. The local verification results above describe the Code0 milestones before that redesign.
+| # | Activity | How Code0 helped | What I verified | Outcome |
+| --- | --- | --- | --- | --- |
+| 1 | **Finding and fixing lost updates** | Reviewed the update flow and found that a stale tab could silently replace a newer next action. Added the revision check and tests. | Ran the API tests and the two-tab Chrome workflow. | The stale save is refused, the draft is kept, and saving again takes a deliberate click. |
+| 2 | **Incident resolution** | Added the endpoint, required note and open-status guard, with a test that sends two resolutions at once. | Ran the same workflow and checked the note after a refresh. | Only one resolution is stored, and the incident leaves the open queue. |
+| 3 | **Timeline updates** | Built the detail screen and a single write for the entry and next action. | Ran the API tests and browser workflow. | An invalid update changes nothing. A valid one appears exactly once after a refresh. |
+| 4 | **Creation and persistence** | Added the model, validation, routes, board and form. | Created an incident through the browser workflow, restarted Express and compared IDs. | The same incident ID was still there after the restart. |
+| 5 | **Project scaffold** | Set up React, the Vite proxy and the Express health route. | Ran the build, called both health URLs and loaded the page in Chrome. | Both returned HTTP 200 and the page showed the API status. |
 
-## Limitations
+**Where Code0 needed help:** its environment could not reach the npm registry or start MongoDB, so I ran the installs, database tests and browser tests locally and pasted the results back. `npm audit` also reported critical advisories in the MongoDB driver used by Mongoose 8. Upgrading to Mongoose 9.13.6 cleared them.
 
-Handoff models a single team with typed owner names. It runs locally and has no authentication. An open tab reads other editors’ changes on reload or a write conflict. Drafts stay in the page while a conflict is handled and do not survive navigation. The complete timeline is embedded in one MongoDB document, which suits short incident histories.
+### Work done outside Code0
 
-The initial server audit flagged MongoDB Node.js driver 6.20.0 through Mongoose 8.24.15. After a dependency upgrade, run `npm --prefix server audit` and `npm --prefix server run test:workflow` to verify the installed versions and application behavior.
+I also used Codex directly for the visual redesign, queue API, demo data, screenshots and the first version of shift handoffs. Another AI assistant helped with a final review and its fixes: ownership transfer, the revision check on resolution, length limits, error handling, the server file layout, CI and this README.
 
-## Publish a shift handoff
+## Known limitations
 
-Select **Prepare handoff** on the board. Review the open incidents, enter the outgoing and incoming engineer names and a shift note, then select **Publish handoff**. Share the resulting URL. **Handoff history** lists the 30 most recent briefs and their acknowledgment status.
-
-The brief stores each open incident’s title, owner, service, severity, last update, next action, revision and status as read at publication. Its incident list stays fixed, including when the queue was empty. Open the brief or select **Check for changes** to compare those entries with the live incidents. If an incident was resolved, the comparison shows its recovery note even when its revision stayed the same.
-
-The incoming engineer reviews the changes, confirms their name and selects **Acknowledge handoff**. MongoDB records the first acknowledgment time. Repeating the request returns the same receipt. Names are self-reported in this single-team prototype. Publish retries use the same draft ID so a retry preserves the original snapshot.
-
-The handoff API is mounted at `/api/handoffs`. It supports queue preview, publication, recent history, detail with live comparisons, and acknowledgment. The local workflow includes the publish, compare and acknowledge path.
+- There is no sign-in. Names are typed, so an acknowledgment is not proof of identity.
+- Ownership transfer matches the outgoing engineer's name, ignoring case. A different spelling will not match.
+- Other people's changes appear after a reload, a conflict or **Check for changes**. There are no live updates.
+- Unsaved drafts are lost if you leave the page.
+- Search matches text anywhere in the title or service, so it can scan every incident with the selected status.
+- Timelines are stored inside the incident document, which suits short histories.
+- The project is set up to run locally and has no production deployment.
