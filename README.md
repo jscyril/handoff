@@ -139,6 +139,10 @@ GitHub Actions runs the API tests and client build on every push. With MongoDB o
 
 I used the **Code0 VS Code extension** for the five activities below. For each one, Code0 proposed a plan, I approved it, it wrote the code, and I ran the checks on my machine. Code0 ran with Codex as its model provider. The [main prompts](docs/code0.md) and [Code0's task records](.code0/tasks) are in this repository.
 
+![Code0 chat reviewing the update flow and finding that two updates can both succeed, beside the server code and the five Code0 tasks](docs/screenshots/code0-review.png)
+
+*Code0's review for activity 1, beside the current version of the check it led to. The task list is on the right.*
+
 | # | Activity | How Code0 helped | What I verified | Outcome |
 | --- | --- | --- | --- | --- |
 | 1 | **Finding and fixing lost updates** | Reviewed the update flow and found that a stale tab could silently replace a newer next action. Added the revision check and tests. | Ran the API tests and the two-tab Chrome workflow. | The stale save is refused, the draft is kept, and saving again takes a deliberate click. |
