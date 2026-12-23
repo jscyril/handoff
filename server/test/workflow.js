@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -143,7 +144,7 @@ async function run() {
   // Mark the old document so the assertion must observe the new page.
   await evaluate("document.documentElement.dataset.beforeReload = 'yes'")
   await command('Page.reload', { ignoreCache: true })
-  await until(() => evaluate(`!document.documentElement.dataset.beforeReload &&
+  await until(() => evaluate(`document.documentElement?.dataset.beforeReload === undefined &&
     document.querySelector('article[data-incident-id="${savedId}"] h3')?.textContent === ${JSON.stringify(title)}`), 'refreshed incident')
   const response = await fetch(frontend + '/api/incidents')
   assert.equal(response.status, 200)
@@ -165,18 +166,25 @@ async function run() {
   assert.deepEqual(await evaluate("Array.from(document.querySelector('textarea[name=tried]').form.querySelectorAll('textarea'), field => field.value)"), [tried, '   '])
   assert.deepEqual(await (await fetch(detailUrl)).json(), beforeUpdate)
   console.log('PASS rejected update preserved the draft and stored incident')
-  await evaluate(`(() => {
+  const submitValidUpdate = () => evaluate(`(() => {
     const form = document.querySelector('textarea[name=tried]').form
     form.elements.nextAction.value = ${JSON.stringify(nextAction)}
     form.requestSubmit()
   })()`)
+  await stop(api)
+  await submitValidUpdate()
+  await until(() => evaluate("document.querySelector('[role=alert]')?.textContent.includes('Could not reach the Handoff API')"), 'API outage message')
+  assert.equal(await evaluate("document.querySelector('textarea[name=tried]').value"), tried)
+  api = await startApi()
+  console.log('PASS API outage showed a readable error and kept the draft')
+  await submitValidUpdate()
   const updatedScreen = `document.querySelector('#current-action')?.textContent === ${JSON.stringify(nextAction)} &&
     document.querySelectorAll('.timeline li').length === 1 &&
     document.querySelector('.timeline li').textContent.includes(${JSON.stringify(tried)})`
   await until(() => evaluate(updatedScreen), 'saved timeline entry')
   await evaluate("document.documentElement.dataset.beforeReload = 'yes'")
   await command('Page.reload', { ignoreCache: true })
-  await until(() => evaluate('!document.documentElement.dataset.beforeReload && ' + updatedScreen), 'refreshed timeline')
+  await until(() => evaluate('document.documentElement?.dataset.beforeReload === undefined && ' + updatedScreen), 'refreshed timeline')
   console.log('PASS exactly one update after refresh:', savedId)
   await evaluate("document.querySelector('main > a').click()")
   await until(() => evaluate(`document.querySelector('article[data-incident-id="${savedId}"]')?.textContent.includes(${JSON.stringify(nextAction)})`), 'updated board action')
@@ -213,7 +221,7 @@ async function run() {
   await until(() => evaluate(resolvedScreen), 'saved resolution')
   await evaluate("document.documentElement.dataset.beforeReload = 'yes'")
   await command('Page.reload', { ignoreCache: true })
-  await until(() => evaluate('!document.documentElement.dataset.beforeReload && ' + resolvedScreen), 'refreshed resolution')
+  await until(() => evaluate('document.documentElement?.dataset.beforeReload === undefined && ' + resolvedScreen), 'refreshed resolution')
   console.log('PASS resolved status and exactly one dated resolution note after refresh:', savedId)
   await evaluate("document.querySelector('main > a').click()")
   await until(() => evaluate("location.search === '' && document.querySelector('section h2')?.textContent === 'Open incidents (0)'"), 'open board after resolution')
@@ -284,12 +292,20 @@ async function run() {
     console.log('PASS second tab preserved its draft on a revision conflict and saved only after resubmitting')
 
     await fillUpdate(secondTab, resolvedDraft)
+    // The first tab has not seen the second tab's update, so its first resolution must be refused.
     await evaluate(`(() => {
       const field = document.querySelector('textarea[name=note]')
       field.value = ${JSON.stringify(recovery)}
       field.form.requestSubmit()
     })()`)
+    await until(() => evaluate("document.querySelector('textarea[name=note]')?.form.textContent.includes('This incident changed')"), 'stale resolution conflict')
+    assert.equal(await evaluate("document.querySelector('textarea[name=note]').value"), recovery)
+    assert.equal(await evaluate(savedAction), updateDraft[1])
+    assert.deepEqual(await readSharedIncident(), afterRetry)
+    await until(() => evaluate("!!document.querySelector('textarea[name=note]:enabled')"), 'resolution form ready again')
+    await evaluate("document.querySelector('textarea[name=note]').form.requestSubmit()")
     await until(() => evaluate("document.querySelector('#incident-status')?.textContent === 'Resolved'"), 'first tab resolved the shared incident')
+    console.log('PASS stale tab could not resolve until it had seen the newer update')
     const afterResolve = await readSharedIncident()
     await submitUpdate(secondTab)
     await until(() => secondTab.evaluate("document.querySelector('[role=alert]')?.textContent.includes('already resolved')"), 'second tab resolution conflict')
@@ -333,11 +349,14 @@ async function run() {
     assert.ok(await evaluate("document.querySelector('.snapshot').textContent.includes('Watch queue age')"))
     await evaluate("const nameField = document.querySelector('input[name=name]'); nameField.value = 'Jacob'; nameField.form.requestSubmit()")
     await until(() => evaluate("document.querySelector('.receipt')?.textContent.includes('Jacob')"), 'handoff acknowledgment')
+    await evaluate("document.documentElement.dataset.beforeReload = 'yes'")
     await command('Page.reload', { ignoreCache: true })
-    await until(() => evaluate("document.querySelector('.receipt')?.textContent.includes('Jacob')"), 'stored receipt')
-    console.log('PASS published handoff retained its original action, displayed the live change, and recorded acknowledgment')
+    await until(() => evaluate("document.documentElement?.dataset.beforeReload === undefined && document.querySelector('.receipt')?.textContent.includes('Jacob')"), 'stored receipt')
+    assert.equal((await (await fetch(demoUrl)).json()).owner, 'Jacob')
+    assert.ok(await evaluate("document.querySelector('.change').textContent.includes('Maya → Jacob')"))
+    console.log('PASS published handoff retained its original action, displayed the live change, and moved ownership on acknowledgment')
     const recovered = await fetch(demoUrl + '/resolve', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'Queue drained' })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'Queue drained', revision: 1 })
     })
     assert.equal(recovered.status, 200)
 
@@ -354,6 +373,7 @@ async function run() {
         await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
       }
       async function capture(name) {
+        await command('Page.bringToFront') // Chrome does not paint a background tab.
         const shot = await command('Page.captureScreenshot', { format: 'png' })
         await writeFile(join(folder, name), Buffer.from(shot.data, 'base64'))
       }
@@ -366,6 +386,26 @@ async function run() {
       await viewport(390, 844)
       await until(() => evaluate("document.querySelector('.queue').offsetWidth === 0"), 'mobile detail layout')
       await capture('mobile-detail.png')
+
+      const post = async (path, body) => {
+        const result = await fetch(frontend + '/api' + path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        })
+        assert.ok(result.ok, path)
+        return result.json()
+      }
+      const checkout = (await (await fetch(frontend + '/api/queue?q=checkout')).json()).items[0]._id
+      const brief = await post('/handoffs', {
+        sender: 'Maya', recipient: 'Jules', publicationId: randomUUID(),
+        note: 'Checkout is the one to watch. The rollback helped, but p95 has not settled yet.'
+      })
+      await post('/incidents/' + checkout + '/updates', {
+        tried: 'p95 is still 80 ms above baseline.', nextAction: 'Check the connection pool on the checkout database.', revision: 1
+      })
+      await viewport(1440, 1000)
+      await command('Page.navigate', { url: frontend + '/?handoff=' + brief._id })
+      await until(() => evaluate("!!document.querySelector('.change')"), 'demo handoff')
+      await capture('handoff.png')
       console.log('PASS desktop and mobile screenshots saved in docs/screenshots')
     }
   } finally {

@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { Incident } from './incidents.js'
+import { Incident } from './models/incident.js'
 
 // Stable IDs make seeding repeatable and preserve edits made during a walkthrough.
 const examples = [

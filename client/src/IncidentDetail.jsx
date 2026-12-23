@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { post, request } from './api.js'
 
 export default function IncidentDetail({ id, onBack, onChange }) {
   const backLink = useRef(null)
-  const url = '/api/incidents/' + encodeURIComponent(id)
+  const path = '/incidents/' + encodeURIComponent(id)
   const [incident, setIncident] = useState(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(null)
-  const [preserveUpdateDraft, setPreserveUpdateDraft] = useState(false)
-  const [staleUpdate, setStaleUpdate] = useState(false)
+  // Each holds the endpoint whose draft lost a race: locked once resolved, stale while still open.
+  const [lockedDraft, setLockedDraft] = useState(null)
+  const [staleDraft, setStaleDraft] = useState(null)
 
   useEffect(() => {
     backLink.current?.focus()
@@ -15,55 +17,37 @@ export default function IncidentDetail({ id, onBack, onChange }) {
     async function load() {
       try {
         if (!/^[a-f0-9]{24}$/i.test(id)) throw new Error('Invalid incident ID.')
-        const response = await fetch(url, { signal: controller.signal })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.error || 'Could not load incident.')
-        setIncident(data)
+        const data = await request(path, { signal: controller.signal })
+        if (!controller.signal.aborted) setIncident(data)
       } catch (err) {
         if (!controller.signal.aborted) setError(err.message)
       }
     }
     load()
     return () => controller.abort()
-  }, [id, url])
+  }, [id, path])
 
-  async function save(event, endpoint, failureMessage) {
+  async function save(event, endpoint) {
     event.preventDefault()
     if (saving || incident.status !== 'open') return
     const form = event.currentTarget
-    const draft = Object.fromEntries(new FormData(form))
-    const isUpdate = endpoint === '/updates'
-    if (isUpdate) draft.revision = incident.revision
+    const draft = { ...Object.fromEntries(new FormData(form)), revision: incident.revision }
     setSaving(endpoint)
     setError('')
-    setStaleUpdate(false)
+    setStaleDraft(null)
     try {
-      const response = await fetch(url + endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft)
-      })
-      const data = await response.json()
-      if (isUpdate && response.status === 409 && data.incident) {
-        if (data.reason === 'already_resolved') {
-          setPreserveUpdateDraft(true)
-          setIncident(data.incident)
-          onChange()
-          setError('This incident is already resolved. You can copy your draft below.')
-          return
-        }
-        if (data.reason === 'stale_revision') {
-          setStaleUpdate(true)
-          setIncident(data.incident)
-          onChange()
-          setError(data.error || 'Review the saved next action before submitting again.')
-          return
-        }
-      }
-      if (!response.ok) throw new Error(data.error || failureMessage)
-      setIncident(data)
+      setIncident(await post(path + endpoint, draft))
       form.reset()
       onChange()
     } catch (err) {
-      setError(err.message)
+      const conflict = err.body?.incident
+      if (conflict) {
+        if (conflict.status === 'resolved') setLockedDraft(endpoint)
+        else setStaleDraft(endpoint)
+        setIncident(conflict)
+        onChange()
+      }
+      setError(conflict?.status === 'resolved' ? 'This incident is already resolved. You can copy your draft below.' : err.message)
     } finally {
       setSaving(null)
     }
@@ -89,22 +73,23 @@ export default function IncidentDetail({ id, onBack, onChange }) {
           {entry.note !== undefined ? <><p><strong>Resolution</strong></p><p>{entry.note}</p></> :
             <><p>{entry.tried}</p><p><strong>Next action</strong> {entry.nextAction}</p></>}
         </li>)}</ol> : null}
-      {(open || preserveUpdateDraft) &&
-        <form onSubmit={event => save(event, '/updates', 'Could not save update.')}>
+      {(open || lockedDraft === '/updates') &&
+        <form onSubmit={event => save(event, '/updates')}>
           <h2>{open ? 'Add an update' : 'Your update draft'}</h2>
-          {staleUpdate && <p><strong>Saved next action</strong> {incident.nextAction}</p>}
+          {staleDraft === '/updates' && <p><strong>Saved next action</strong> {incident.nextAction}</p>}
           <fieldset disabled={Boolean(saving)}>
-            <label>What did you try?<textarea name="tried" required readOnly={!open} /></label>
-            <label>What should happen next?<textarea name="nextAction" required readOnly={!open} /></label>
+            <label>What did you try?<textarea name="tried" required maxLength={4000} readOnly={!open} /></label>
+            <label>What should happen next?<textarea name="nextAction" required maxLength={2000} readOnly={!open} /></label>
             <button type="submit" disabled={!open}>{saving === '/updates' ? 'Saving…' : 'Save update'}</button>
           </fieldset>
         </form>}
-      {open &&
-        <form onSubmit={event => save(event, '/resolve', 'Could not resolve incident.')}>
-          <h2>Resolve incident</h2>
+      {(open || lockedDraft === '/resolve') &&
+        <form onSubmit={event => save(event, '/resolve')}>
+          <h2>{open ? 'Resolve incident' : 'Your resolution draft'}</h2>
+          {staleDraft === '/resolve' && <p><strong>This incident changed.</strong> Saved next action: {incident.nextAction}</p>}
           <fieldset disabled={Boolean(saving)}>
-            <label>Resolution note<textarea name="note" required /></label>
-            <button className="quiet" type="submit">{saving === '/resolve' ? 'Resolving…' : 'Resolve incident'}</button>
+            <label>Resolution note<textarea name="note" required maxLength={4000} readOnly={!open} /></label>
+            <button className="quiet" type="submit" disabled={!open}>{saving === '/resolve' ? 'Resolving…' : 'Resolve incident'}</button>
           </fieldset>
         </form>}
     </>}

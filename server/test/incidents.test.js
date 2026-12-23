@@ -3,7 +3,8 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import mongoose from 'mongoose'
-import { app, Incident } from '../incidents.js'
+import { app } from '../app.js'
+import { Incident } from '../models/incident.js'
 
 test('create, reject invalid input, and list persisted incidents newest first', async t => {
   const dbName = 'handoff_test_' + randomUUID().replaceAll('-', '')
@@ -32,6 +33,15 @@ test('create, reject invalid input, and list persisted incidents newest first', 
     assert.match((await invalid.json()).error, new RegExp(key))
   }
   assert.equal((await post({ ...draft, severity: 'Other' })).status, 400)
+  const tooLong = await post({ ...draft, title: 'x'.repeat(201) })
+  assert.equal(tooLong.status, 400)
+  assert.match((await tooLong.json()).error, /title must be at most 200/)
+  const oversized = await post({ ...draft, title: 'x'.repeat(120_000) })
+  assert.equal(oversized.status, 413)
+  assert.match((await oversized.json()).error, /too large/)
+  const unknownRoute = await fetch(url.replace('/incidents', '/unknown'))
+  assert.equal(unknownRoute.status, 404)
+  assert.match((await unknownRoute.json()).error, /not found/)
   assert.equal(await Incident.countDocuments(), 0)
   const result = await post({ ...draft, status: 'resolved', createdAt: '2000-01-01' })
   assert.equal(result.status, 201)
@@ -139,12 +149,18 @@ test('create, reject invalid input, and list persisted incidents newest first', 
     }
     assert.deepEqual(await stored(), before)
     const unknown = url + '/' + new mongoose.Types.ObjectId() + '/resolve'
-    assert.equal((await post({ note: 'Restored service' }, unknown)).status, 404)
+    assert.equal((await post({ note: 'Restored service', revision: 0 }, unknown)).status, 404)
+
+    assert.equal((await post({ note: 'Restored service' }, resolve)).status, 400)
+    const staleResolve = await post({ note: 'Restored service', revision: before.revision - 1 }, resolve)
+    assert.equal(staleResolve.status, 409)
+    assert.equal((await staleResolve.json()).reason, 'stale_revision')
+    assert.deepEqual(await stored(), before)
 
     const notes = [' Restored service ', ' Rolled back the deploy ']
     const start = Date.now()
     const responses = await Promise.all(notes.map(note =>
-      post({ note, createdAt: '2000-01-01' }, resolve)
+      post({ note, revision: before.revision, createdAt: '2000-01-01' }, resolve)
     ))
     const statuses = responses.map(response => response.status)
     assert.deepEqual([...statuses].sort(), [200, 409])
@@ -214,6 +230,29 @@ test('create, reject invalid input, and list persisted incidents newest first', 
       .limit(21).explain('executionStats')
     console.log('Queue winning plan:', JSON.stringify(plan.queryPlanner.winningPlan))
   })
+  await t.test('acknowledging moves only the sender’s open incidents to the recipient, once', async () => {
+    const handoffs = url.replace('/incidents', '/handoffs')
+    const create = async owner => (await (await post({ ...draft, owner })).json())._id
+    const [mine, resolved, other] = [await create('Priya'), await create('Priya'), await create('Noor')]
+    const publicationId = randomUUID()
+    const detail = handoffs + '/' + publicationId
+    assert.equal((await post({ sender: 'priya', recipient: 'Sam', note: 'All yours.', publicationId }, handoffs)).status, 201)
+    const later = await create('Priya')
+    assert.equal((await post({ note: 'Recovered', revision: 0 }, url + '/' + resolved + '/resolve')).status, 200)
+    const owners = async () => Promise.all([mine, resolved, other, later].map(async id => (await Incident.findById(id)).owner))
+    assert.equal((await post({ name: 'Noor' }, detail + '/acknowledge')).status, 400)
+    assert.deepEqual(await owners(), ['Priya', 'Priya', 'Noor', 'Priya'])
+    assert.equal((await post({ name: 'sam' }, detail + '/acknowledge')).status, 200)
+    assert.deepEqual(await owners(), ['Sam', 'Priya', 'Noor', 'Priya'])
+    const row = (await (await fetch(detail)).json()).incidents.find(i => i.published.incidentId === mine)
+    assert.equal(row.changed, true)
+    assert.equal(row.published.owner, 'Priya')
+    assert.equal(row.current.owner, 'Sam')
+    // A repeated acknowledgment must not take back an incident that has since moved on.
+    await Incident.updateOne({ _id: mine }, { owner: 'Priya' })
+    assert.equal((await post({ name: 'Sam' }, detail + '/acknowledge')).status, 200)
+    assert.equal((await Incident.findById(mine)).owner, 'Priya')
+  })
   await t.test('published handoffs preserve the shift snapshot and acknowledge once', async () => {
     const handoffs = url.replace('/incidents', '/handoffs')
     const publishedIncident = await (await post(draft)).json()
@@ -237,7 +276,7 @@ test('create, reject invalid input, and list persisted incidents newest first', 
     // Publish after the update, then resolve without changing the revision.
     const secondBody = { ...body, publicationId: randomUUID() }
     assert.equal((await post(secondBody, handoffs)).status, 201)
-    assert.equal((await post({ note: 'Recovered' }, url + '/' + publishedIncident._id + '/resolve')).status, 200)
+    assert.equal((await post({ note: 'Recovered', revision: 1 }, url + '/' + publishedIncident._id + '/resolve')).status, 200)
     const resolved = row(await (await fetch(handoffs + '/' + secondBody.publicationId)).json())
     assert.equal(resolved.published.revision, resolved.current.revision)
     assert.equal(resolved.changed, true)

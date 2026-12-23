@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { app } from './incidents.js'
+import { app } from './app.js'
 
 if (!process.env.MONGODB_URI) throw new Error('Set MONGODB_URI in server/.env.')
 try {

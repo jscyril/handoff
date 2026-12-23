@@ -1,18 +1,8 @@
 import React, { useEffect, useState } from 'react'
+import { post, request } from './api.js'
 
 const date = value => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const link = id => '?handoff=' + encodeURIComponent(id)
-
-async function request(path, options) {
-  const res = await fetch('/api/handoffs' + path, options)
-  const body = await res.json()
-  if (!res.ok) throw new Error(body.error || 'Could not load the handoff.')
-  return body
-}
-
-function post(path, body) {
-  return request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-}
 
 function IncidentSnapshot({ published, current, changed }) {
   return <article className="snapshot">
@@ -23,7 +13,8 @@ function IncidentSnapshot({ published, current, changed }) {
     <p><strong>Next action at handoff</strong>{published.nextAction}</p>
     {changed && <div className="change">
       <strong>Changed since handoff</strong>
-      {current ? <><p>{current.status === 'resolved' ? 'Resolved' : 'Open'} · {current.lastUpdate}</p>
+      {current ? <><p>{current.status === 'resolved' ? 'Resolved' : 'Open'}{current.lastUpdate && ' · ' + current.lastUpdate}</p>
+        {current.owner !== published.owner && <p>Owner: {published.owner} → {current.owner}</p>}
         {current.status === 'open' && <p>Current next action: {current.nextAction}</p>}</>
         : <p>The incident is no longer available.</p>}
     </div>}
@@ -41,7 +32,7 @@ function PublishForm({ incidents }) {
     setBusy(true)
     setError('')
     try {
-      const brief = await post('', { ...fields, publicationId })
+      const brief = await post('/handoffs', { ...fields, publicationId })
       location.assign(link(brief._id))
     } catch (err) {
       setError(err.message)
@@ -63,7 +54,7 @@ function PublishForm({ incidents }) {
   </>
 }
 
-function Published({ brief, reload, setReceipt }) {
+function Published({ brief, reload }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function acknowledge(event) {
@@ -73,8 +64,8 @@ function Published({ brief, reload, setReceipt }) {
     setBusy(true)
     setError('')
     try {
-      const receipt = await post('/' + brief._id + '/acknowledge', { name })
-      setReceipt(receipt)
+      await post('/handoffs/' + brief._id + '/acknowledge', { name })
+      reload()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -91,6 +82,7 @@ function Published({ brief, reload, setReceipt }) {
     {!brief.incidents.length && <p>The queue was clear when this handoff was published.</p>}
     {brief.acknowledgedAt ? <p className="receipt" role="status">Acknowledged by <strong>{brief.acknowledgedBy}</strong> · {date(brief.acknowledgedAt)}</p> :
       <form onSubmit={acknowledge}><fieldset disabled={busy}>
+        <p className="muted">Acknowledging moves {brief.sender}’s open incidents in this brief to {brief.recipient}.</p>
         <label>Confirm recipient name<input name="name" required maxLength={100} placeholder={brief.recipient}/></label>
         {error && <p role="alert">{error}</p>}
         <button>{busy ? 'Saving…' : 'Acknowledge handoff'}</button>
@@ -106,7 +98,7 @@ export default function ShiftHandoffs({ view }) {
   useEffect(() => {
     const controller = new AbortController()
     setError('')
-    request(path, { signal: controller.signal }).then(body => {
+    request('/handoffs' + path, { signal: controller.signal }).then(body => {
       if (!controller.signal.aborted) setData(body)
     }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
     return () => controller.abort()
@@ -129,7 +121,7 @@ export default function ShiftHandoffs({ view }) {
           <h3><a href={link(brief._id)}>{brief.sender} → {brief.recipient}</a></h3>
           <p>{brief.acknowledgedAt ? 'Acknowledged by ' + brief.acknowledgedBy : 'Awaiting acknowledgment'}</p>
         </article>)}
-      </> : <Published brief={data} reload={reload} setReceipt={receipt => setData(current => ({ ...current, ...receipt }))}/>)}
+      </> : <Published brief={data} reload={reload}/>)}
     </main>
   </>
 }
