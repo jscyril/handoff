@@ -1,4 +1,5 @@
 import express from 'express'
+import { handoffRoutes } from './handoffs.js'
 import mongoose from 'mongoose'
 
 const fields = ['title', 'service', 'severity', 'owner', 'nextAction']
@@ -33,6 +34,7 @@ export const Incident = mongoose.model('Incident', schema)
 export const app = express()
 app.get('/api/health', (_request, response) => response.json({ status: 'ok' }))
 app.use(express.json())
+app.use('/api/handoffs', handoffRoutes(Incident))
 
 app.post('/api/incidents', async (request, response) => {
   const values = {}
@@ -109,7 +111,7 @@ async function writeOpenIncident(id, update, response, revision) {
     filter.revision = revision
   }
   const incident = await Incident.findOneAndUpdate(filter, update, {
-    new: true, runValidators: true
+    returnDocument: 'after', runValidators: true
   })
   if (incident) return sendDetail(response, incident)
 

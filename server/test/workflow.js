@@ -304,6 +304,43 @@ async function run() {
     assert.deepEqual(await readSharedIncident(), afterResolve)
     console.log('PASS second tab showed the resolution, kept its draft copyable, and disabled submissions')
 
+    const demo = await fetch(frontend + '/api/incidents', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Queue lag', service: 'Worker', severity: 'High', owner: 'Maya', nextAction: 'Watch queue age' })
+    })
+    assert.equal(demo.status, 201)
+    const demoUrl = frontend + '/api/incidents/' + (await demo.json())._id
+    await command('Page.navigate', { url: frontend })
+    await until(() => evaluate("!!document.querySelector('.prepare-link')"), 'prepare handoff link')
+    await evaluate("document.querySelector('.prepare-link').click()")
+    await until(() => evaluate("!!document.querySelector('input[name=sender]')"), 'handoff preview')
+    await evaluate(`(() => {
+      const form = document.querySelector('input[name=sender]').form
+      form.elements.sender.value = 'Maya'
+      form.elements.recipient.value = 'Jacob'
+      form.elements.note.value = 'Review the worker queue first.'
+      form.requestSubmit()
+    })()`)
+    await until(() => evaluate("!!document.querySelector('input[name=name]')"), 'published shift')
+    assert.ok(await evaluate("document.querySelector('.snapshot').textContent.includes('Watch queue age')"))
+    const update = await fetch(demoUrl + '/updates', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tried: 'Added workers', nextAction: 'Check the drain rate', revision: 0 })
+    })
+    assert.equal(update.status, 200)
+    await evaluate("document.querySelector('.brief-header button').click()")
+    await until(() => evaluate("document.querySelector('.change')?.textContent.includes('Check the drain rate')"), 'live change beside snapshot')
+    assert.ok(await evaluate("document.querySelector('.snapshot').textContent.includes('Watch queue age')"))
+    await evaluate("const nameField = document.querySelector('input[name=name]'); nameField.value = 'Jacob'; nameField.form.requestSubmit()")
+    await until(() => evaluate("document.querySelector('.receipt')?.textContent.includes('Jacob')"), 'handoff acknowledgment')
+    await command('Page.reload', { ignoreCache: true })
+    await until(() => evaluate("document.querySelector('.receipt')?.textContent.includes('Jacob')"), 'stored receipt')
+    console.log('PASS published handoff retained its original action, displayed the live change, and recorded acknowledgment')
+    const recovered = await fetch(demoUrl + '/resolve', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'Queue drained' })
+    })
+    assert.equal(recovered.status, 200)
+
     if (process.argv.includes('--screenshots')) {
       const seed = launch(process.execPath, ['demo.js'], {
         cwd: join(root, 'server'),

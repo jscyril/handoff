@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import ShiftHandoffs from './ShiftHandoffs.jsx'
 import IncidentDetail from './IncidentDetail.jsx'
 import IncidentForm from './IncidentForm.jsx'
 import './board.css'
@@ -88,12 +89,13 @@ function Board() {
   return <>
     <div className="topbar"><div className="wrap top-inner">
       <a className="brand" href="/"><i className="brandmark" aria-hidden="true"/>Handoff</a>
-      <span className="workspace-label">Operations workspace</span>
+      <a className="header-link" href="?handoff=history">Handoff history</a>
     </div></div>
     <header className="mast"><div className="wrap mast-inner">
       <div><div className="dateline">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div>
         <h1>Shift handoff<span>.</span></h1>
         <button className="primary" onClick={() => setEditing(true)}><b aria-hidden="true">+</b> New incident</button>
+        <a className="prepare-link" href="?handoff=new">Prepare handoff →</a>
       </div>
       <div className="relay" aria-hidden="true"><i/><i/><i/><i/><i/></div>
     </div></header>
@@ -128,7 +130,7 @@ function Board() {
         {page?.nextCursor && <button className="quiet" disabled={loading} onClick={() => setCursor(page.nextCursor)}>Load more</button>}
       </section>
       {id ? <IncidentDetail key={id} id={id} onBack={e => follow(e, null)} onChange={reload}/> :
-        <main className="brief"><div className="brief-header"><span className="mono">Shift brief</span><span className="ledger-mark" aria-hidden="true">↗</span></div>
+        <main className="brief"><div className="brief-header"><span className="mono">Incident preview</span><span className="ledger-mark" aria-hidden="true">↗</span></div>
           {first ? <><span className="eyeline">Newest by opening time</span><h2>{first.title}</h2>
             <div className="action"><strong>{status === 'open' ? 'Next action' : 'Last next action'}</strong><p>{first.nextAction}</p></div>
             <dl><div><dt>Owner</dt><dd>{first.owner}</dd></div><div><dt>Service</dt><dd>{first.service}</dd></div></dl>
@@ -138,4 +140,5 @@ function Board() {
     </div>
   </>
 }
-createRoot(document.getElementById('root')).render(<Board />)
+const handoff = new URLSearchParams(location.search).get('handoff')
+createRoot(document.getElementById('root')).render(handoff ? <ShiftHandoffs view={handoff}/> : <Board />)

@@ -85,3 +85,13 @@ Codex subsequently redesigned the workspace and added the paginated queue API, d
 Handoff models a single team with typed owner names. It runs locally and has no authentication. An open tab reads other editors’ changes on reload or a write conflict. Drafts stay in the page while a conflict is handled and do not survive navigation. The complete timeline is embedded in one MongoDB document, which suits short incident histories.
 
 The initial server audit flagged MongoDB Node.js driver 6.20.0 through Mongoose 8.24.15. After a dependency upgrade, run `npm --prefix server audit` and `npm --prefix server run test:workflow` to verify the installed versions and application behavior.
+
+## Publish a shift handoff
+
+Select **Prepare handoff** on the board. Review the open incidents, enter the outgoing and incoming engineer names and a shift note, then select **Publish handoff**. Share the resulting URL. **Handoff history** lists the 30 most recent briefs and their acknowledgment status.
+
+The brief stores each open incident’s title, owner, service, severity, last update, next action, revision and status as read at publication. Its incident list stays fixed, including when the queue was empty. Open the brief or select **Check for changes** to compare those entries with the live incidents. If an incident was resolved, the comparison shows its recovery note even when its revision stayed the same.
+
+The incoming engineer reviews the changes, confirms their name and selects **Acknowledge handoff**. MongoDB records the first acknowledgment time. Repeating the request returns the same receipt. Names are self-reported in this single-team prototype. Publish retries use the same draft ID so a retry preserves the original snapshot.
+
+The handoff API is mounted at `/api/handoffs`. It supports queue preview, publication, recent history, detail with live comparisons, and acknowledgment. The local workflow includes the publish, compare and acknowledge path.

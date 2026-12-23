@@ -577,3 +577,22 @@ dialog form,dialog h2 {
     font-size: 2rem;
   }
 }
+
+.header-link, .prepare-link {
+  color: #d4deff;
+  font-weight: 600;
+  text-underline-offset: .25em;
+}
+.prepare-link { display: inline-block; margin: .65rem 0 .65rem 1rem; }
+.handoff-sheet { max-width: 820px; margin: 2rem auto; width: 92%; }
+.shift-note, .receipt { margin: 1.5rem 0; }
+.snapshot { border-top: 1px solid var(--line); padding: 1rem 0; }
+.snapshot h3 { margin: .5rem 0; }
+.snapshot p { margin: .5rem 0; white-space: pre-wrap; }
+.snapshot p strong { display: block; }
+.change, .receipt { padding: 1rem; border-left: 3px solid #93600c; background: #fff3d6; }
+.receipt { border-color: #327149; background: #e8f3eb; }
+@media(max-width:520px) {
+  .prepare-link { display: block; margin-left: 0; }
+  .handoff-sheet .brief-header { align-items: start; flex-direction: column; }
+}
